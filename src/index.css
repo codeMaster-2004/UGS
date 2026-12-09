@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+/* Design tokens. --brand is set at startup from business.brandColor (src/content.ts). */
+@theme {
+  --color-ground: #f4f1ec;
+  --color-paper: #fbfaf7;
+  --color-ink: #1c1a17;
+  --color-muted: #57524b;
+  --color-line: #e0dad0;
+  --color-accent: var(--brand);
+  --font-display: "Space Grotesk Variable", "Noto Sans Telugu", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter Variable", "Noto Sans Telugu", ui-sans-serif, system-ui, sans-serif;
+}
+
+:root {
+  --brand: #e8590c;
+  --header-h: 4rem;
+}
+
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+body {
+  @apply bg-ground font-sans text-ink antialiased;
+}
+
+/* Anchored sections land below the sticky header */
+section[id] {
+  scroll-margin-top: var(--header-h);
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-ink);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* Unfilled "[PLACEHOLDER]" values from content.ts — deliberately obvious. */
+.ph {
+  outline: 1.5px dashed var(--brand);
+  outline-offset: 2px;
+  background: color-mix(in srgb, var(--brand) 7%, transparent);
+  border-radius: 3px;
+}
+
+/* Custom utilities (v4 @utility so they can be composed and used with variants) */
+@utility container-x {
+  @apply mx-auto w-full max-w-7xl px-5 sm:px-8;
+}
+@utility btn {
+  @apply inline-flex min-h-12 items-center justify-center gap-2 rounded-full px-6 font-display text-[15px] font-semibold transition-colors duration-200;
+}
+/* Dark ink text on the accent keeps ≥4.5:1 contrast for mid-tone brand colours. */
+@utility btn-accent {
+  @apply btn bg-accent text-ink hover:bg-ink hover:text-paper;
+}
+@utility btn-outline {
+  @apply btn border-2 border-ink bg-paper/70 text-ink hover:bg-ink hover:text-paper;
+}
+@utility eyebrow {
+  @apply flex items-center gap-3 font-display text-sm font-semibold tracking-[0.14em] text-muted uppercase;
+  &::before {
+    content: "";
+    @apply inline-block h-[3px] w-8 bg-accent;
+  }
+}
+@utility heading-section {
+  @apply font-display text-4xl leading-[1.05] font-bold tracking-tight text-balance sm:text-5xl lg:text-6xl;
+}
+@utility field {
+  @apply w-full rounded-xl border-2 border-line bg-paper px-4 py-3 text-base text-ink placeholder:text-muted/80 focus:border-ink focus:outline-none;
+}
+
+/* Placeholder project photo: hatched tile */
+.photo-ph {
+  background-color: #ebe6de;
+  background-image: repeating-linear-gradient(-45deg, transparent 0 14px, rgba(28, 26, 23, 0.05) 14px 28px);
+}
+
+/* Dotted ground shown while the 3D scene is loading */
+.scene-loading {
+  background-color: var(--color-ground);
+  background-image: radial-gradient(rgba(28, 26, 23, 0.09) 1px, transparent 1.5px);
+  background-size: 22px 22px;
+}
+
+/* Telugu: letter-spacing breaks up conjunct glyph clusters, so disable tracking. */
+html:lang(te) * {
+  letter-spacing: normal !important;
+}
