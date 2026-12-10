@@ -23,7 +23,8 @@ import path from "node:path";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.join(root, "public", "stills");
-const QUALITY = 0.78;
+// WebP quality. The art is flat colour, so it compresses hard before it shows.
+const QUALITY = Number(process.env.STILLS_QUALITY ?? 0.62);
 
 const server = await createServer({ root, logLevel: "error", server: { port: 5310 } });
 await server.listen();
