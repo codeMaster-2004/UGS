@@ -10,10 +10,10 @@
  */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useCopy } from "../i18n";
-import { useReducedMotion, useSceneMode } from "../hooks";
+import { useMediaQuery, useReducedMotion, useSceneMode } from "../hooks";
 import { whatsappLink } from "../content";
 import { IconArrow, IconChevronDown, IconWhatsApp, Ph } from "../components/ui";
-import { STAGE_COUNT, TOTAL, buildTimeline, createSceneState, stageAt } from "./timeline";
+import { SEQ_FRAMES, SEQ_STEP, STAGE_COUNT, TOTAL, buildTimeline, createSceneState, seqFrameFile, stageAt } from "./timeline";
 
 // three.js + R3F + drei live in this lazily-loaded chunk.
 const Scene = lazy(() => import("../three/Scene"));
@@ -23,11 +23,18 @@ const Scene = lazy(() => import("../three/Scene"));
  * scrollbar. 0 = locked to the scrollbar, higher = floatier.
  */
 const SCRUB_SMOOTHING = 0.8;
+/** Same, for the phone image sequence: a touch tighter so it tracks the finger. */
+const SEQ_SMOOTHING = 0.5;
 
 export function Story() {
   const t = useCopy();
   const mode = useSceneMode();
   const reduced = useReducedMotion();
+  const wide = useMediaQuery("(min-width: 768px)");
+  // Phones with motion allowed get the scroll-scrubbed image sequence;
+  // reduced motion / no-WebGL desktops get the 6 key stills with crossfades.
+  const sequence = mode === "stills" && !reduced && !wide;
+  const seek = useRef<((t: number) => void) | null>(null);
   const section = useRef<HTMLElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const state = useMemo(createSceneState, []);
@@ -46,13 +53,19 @@ export function Story() {
     Promise.all([import("gsap"), import("gsap/ScrollTrigger")]).then(([{ gsap }, { ScrollTrigger }]) => {
       if (cancelled || !section.current) return;
       gsap.registerPlugin(ScrollTrigger);
+      // Don't recalculate when the mobile address bar shows/hides: the section
+      // is sized in svh so nothing actually moves, and a refresh mid-scroll jumps.
+      ScrollTrigger.config({ ignoreMobileResize: true });
       const tl = buildTimeline(gsap, state);
+      // Fires on every smoothed playhead move (i.e. every animation frame while
+      // scrubbing) — drives the phone image sequence.
+      tl.eventCallback("onUpdate", () => seek.current?.(tl.time()));
       const st = ScrollTrigger.create({
         trigger: section.current,
         start: "top top",
         end: "bottom bottom",
         animation: tl,
-        scrub: mode === "live" ? SCRUB_SMOOTHING : true,
+        scrub: mode === "live" ? SCRUB_SMOOTHING : sequence ? SEQ_SMOOTHING : true,
         onUpdate: (self) => {
           setStage(stageAt(self.progress * TOTAL));
           if (bar.current) bar.current.style.transform = `scaleY(${self.progress})`;
@@ -68,7 +81,7 @@ export function Story() {
       cancelled = true;
       cleanup();
     };
-  }, [mode, state]);
+  }, [mode, sequence, state]);
 
   // ── Lazy-load the 3D bundle once the page is idle (live mode only) ────────
   useEffect(() => {
@@ -114,6 +127,8 @@ export function Story() {
               )}
             </div>
           </div>
+        ) : sequence ? (
+          <Sequence seek={seek} />
         ) : (
           <Stills index={stage + 1} />
         )}
@@ -127,7 +142,7 @@ export function Story() {
               return (
                 <article
                   key={i}
-                  className={`col-start-1 row-start-1 max-w-md rounded-2xl border border-line/70 bg-paper/92 p-6 shadow-[0_10px_40px_-12px_rgba(28,26,23,0.25)] backdrop-blur-sm transition-[opacity,translate] duration-500 sm:p-7 ${
+                  className={`col-start-1 row-start-1 max-w-md rounded-2xl border border-line/70 bg-paper/92 p-6 shadow-[0_10px_40px_-12px_rgba(28,26,23,0.25)] md:backdrop-blur-sm transition-[opacity,translate] duration-500 sm:p-7 ${
                     active ? "translate-y-0 opacity-100" : "translate-y-4 opacity-0"
                   }`}
                 >
@@ -241,9 +256,141 @@ function Hero({ visible }: { visible: boolean }) {
   );
 }
 
-// ── Stills fallback (phones / reduced motion / no WebGL) ────────────────────
-// Images are produced by `npm run stills` (scripts/render-stills.mjs), which
-// renders the real 3D scene at each story position. 0 = hero, 1–5 = stages.
+// ── Phone image sequence ────────────────────────────────────────────────────
+// SEQ_FRAMES portrait frames (one every SEQ_STEP timeline seconds, rendered
+// from the real 3D scene by `npm run stills`) drawn to a 2D canvas. The
+// playhead sits between two frames and they are blended by the fraction, so
+// motion is continuous instead of jumping stage to stage — no three.js needed.
+//
+// Loading is coarse-to-fine: frame 0 at once, then — on the visitor's first
+// scroll/touch, so a page that is never scrolled costs one image and nothing
+// competes with first paint — every stage frame, then every half stage, …,
+// then the rest. Until a frame
+// arrives the nearest loaded neighbours are blended, so a fast scroll on a
+// slow connection degrades gracefully instead of showing blanks.
+const BASE = import.meta.env.BASE_URL;
+/** Fraction of each frame gap shown unblended at either end (0 = linear crossfade). */
+const BLEND_FROM = 0.25;
+
+function loadOrder(): number[] {
+  const seen = new Set<number>();
+  const out: number[] = [];
+  const perStage = Math.round(1 / SEQ_STEP);
+  for (const stride of [perStage, perStage / 2, 2, 1].map(Math.round)) {
+    for (let i = 0; i < SEQ_FRAMES; i += Math.max(1, stride)) if (!seen.has(i)) (seen.add(i), out.push(i));
+  }
+  return out;
+}
+
+function Sequence({ seek }: { seek: React.RefObject<((t: number) => void) | null> }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const c = canvas.current!;
+    const ctx = c.getContext("2d", { alpha: true })!;
+    const frames: (HTMLImageElement | null)[] = new Array(SEQ_FRAMES).fill(null);
+    let time = 0;
+    let raf = 0;
+    let dead = false;
+
+    const contain = (img: HTMLImageElement, alpha: number) => {
+      const s = Math.min(c.width / img.naturalWidth, c.height / img.naturalHeight);
+      const w = img.naturalWidth * s;
+      const h = img.naturalHeight * s;
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(img, (c.width - w) / 2, (c.height - h) / 2, w, h);
+    };
+    const loadedNear = (i: number, dir: 1 | -1) => {
+      for (let k = i; k >= 0 && k < SEQ_FRAMES; k += dir) if (frames[k]) return k;
+      return -1;
+    };
+    const draw = () => {
+      raf = 0;
+      const f = Math.min(SEQ_FRAMES - 1, Math.max(0, time / SEQ_STEP));
+      let a = loadedNear(Math.floor(f), -1);
+      let b = loadedNear(Math.ceil(f), 1);
+      if (a < 0) a = b;
+      if (b < 0) b = a;
+      if (a < 0) return;
+      ctx.clearRect(0, 0, c.width, c.height);
+      contain(frames[a]!, 1);
+      // Blend only in the middle of the gap between two frames: each frame
+      // stays crisp most of the time and the double image during fast camera
+      // pans is short, but there is never a hard pop from one frame to the next.
+      const raw = b === a ? 0 : (f - a) / (b - a);
+      const x = Math.min(1, Math.max(0, (raw - BLEND_FROM) / (1 - 2 * BLEND_FROM)));
+      const mix = x * x * (3 - 2 * x);
+      if (mix > 0.004) contain(frames[b]!, mix);
+    };
+    const request = () => {
+      if (!raf) raf = requestAnimationFrame(draw);
+    };
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      c.width = Math.round(c.clientWidth * dpr);
+      c.height = Math.round(c.clientHeight * dpr);
+      ctx.imageSmoothingQuality = "high";
+      draw();
+    };
+
+    const load = async (i: number, priority: "high" | "low") => {
+      const img = new Image();
+      img.decoding = "async";
+      img.fetchPriority = priority;
+      img.src = BASE + seqFrameFile(i);
+      try {
+        await img.decode();
+      } catch {
+        return;
+      }
+      if (dead) return;
+      frames[i] = img;
+      request();
+    };
+    const loadRest = async () => {
+      const queue = loadOrder().slice(1);
+      // 3 parallel requests: fast on mobile networks without hogging them.
+      const worker = async () => {
+        while (!dead && queue.length) await load(queue.shift()!, "low");
+      };
+      await Promise.all([worker(), worker(), worker()]);
+    };
+
+    seek.current = (t) => {
+      time = t;
+      request();
+    };
+    const ro = new ResizeObserver(resize);
+    ro.observe(c);
+    load(0, "high");
+    const events = ["scroll", "touchstart", "pointerdown", "keydown", "wheel"] as const;
+    const start = () => {
+      events.forEach((e) => window.removeEventListener(e, start));
+      loadRest();
+    };
+    events.forEach((e) => window.addEventListener(e, start, { once: true, passive: true }));
+    // Page opened already scrolled (reload / #anchor): start right away.
+    if (window.scrollY > 0) start();
+
+    return () => {
+      dead = true;
+      seek.current = null;
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      events.forEach((e) => window.removeEventListener(e, start));
+    };
+  }, [seek]);
+
+  return (
+    <div className="absolute inset-0 bg-ground">
+      <canvas ref={canvas} aria-hidden="true" className="h-full w-full" />
+    </div>
+  );
+}
+
+// ── Key stills (reduced motion / no WebGL) ─────────────────────────────────
+// One frame per story position (0 = hero, 1–5 = stages), crossfaded. The
+// portrait ones are the stage frames of the phone sequence above.
 const STILL_COUNT = STAGE_COUNT + 1;
 
 function Stills({ index }: { index: number }) {
@@ -258,7 +405,7 @@ function Stills({ index }: { index: number }) {
             <>
               <source media="(min-width: 768px)" srcSet={`${import.meta.env.BASE_URL}stills/stage-${i}-landscape.webp`} />
               <img
-                src={`${import.meta.env.BASE_URL}stills/stage-${i}-portrait.webp`}
+                src={BASE + seqFrameFile(Math.round(i / SEQ_STEP))}
                 alt=""
                 width={720}
                 height={1280}

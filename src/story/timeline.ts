@@ -29,6 +29,16 @@ export const TOTAL = 5.5;
 
 export const STAGE_COUNT = 5;
 
+/**
+ * Phone image sequence (see Sequence in Story.tsx): one pre-rendered portrait
+ * frame every SEQ_STEP timeline seconds, so frame i shows position i·SEQ_STEP
+ * and frame k/SEQ_STEP is exactly stage k. Re-run `npm run stills` after
+ * changing this, the scene or the timeline.
+ */
+export const SEQ_STEP = 0.1;
+export const SEQ_FRAMES = Math.round(TOTAL / SEQ_STEP) + 1;
+export const seqFrameFile = (i: number) => `stills/seq/f-${String(i).padStart(3, "0")}.webp`;
+
 /** Which stage panel (0-based) is active at a timeline position; -1 = hero. */
 export function stageAt(p: number): number {
   if (p < 0.5) return -1;

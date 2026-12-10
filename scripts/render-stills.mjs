@@ -4,9 +4,13 @@
  *
  *     npm run stills
  *
- * It starts a Vite dev server, opens /?still=N in headless Chrome for every
- * story position (0 = hero, 1–5 = stages) in a portrait and a landscape size,
- * and writes public/stills/stage-N-{portrait,landscape}.webp.
+ * It starts a Vite dev server and opens /?still=T in headless Chrome to render:
+ *   • public/stills/seq/f-NNN.webp — the portrait phone sequence, one frame
+ *     every SEQ_STEP timeline seconds (scrubbed by scroll on phones).
+ *   • public/stills/stage-N-landscape.webp — one landscape frame per story
+ *     position (0 = hero, 1–5 = stages) for reduced motion / no WebGL.
+ *
+ * Pass --only=landscape or --only=portrait to render one set.
  *
  * Uses the Chrome installed on this machine (playwright-core, no download).
  * Set CHROME_PATH to point at a different Chromium-based browser.
@@ -19,29 +23,40 @@ import path from "node:path";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.join(root, "public", "stills");
-const POSITIONS = [0, 1, 2, 3, 4, 5];
-const SIZES = {
-  portrait: { width: 720, height: 1280 },
-  landscape: { width: 1600, height: 1000 },
-};
-const QUALITY = 0.8;
+const QUALITY = 0.78;
 
 const server = await createServer({ root, logLevel: "error", server: { port: 5310 } });
 await server.listen();
 const base = server.resolvedUrls.local[0];
+// Frame timing comes from the app itself so it can never drift out of sync.
+const { SEQ_STEP, SEQ_FRAMES, STAGE_COUNT, seqFrameFile } = await server.ssrLoadModule("/src/story/timeline.ts");
+
+const only = process.argv.find((a) => a.startsWith("--only="))?.slice(7);
+const SETS = [
+  {
+    name: "portrait",
+    viewport: { width: 720, height: 1280 },
+    frames: Array.from({ length: SEQ_FRAMES }, (_, i) => ({ pos: +(i * SEQ_STEP).toFixed(3), file: seqFrameFile(i) })),
+  },
+  {
+    name: "landscape",
+    viewport: { width: 1600, height: 1000 },
+    frames: Array.from({ length: STAGE_COUNT + 1 }, (_, k) => ({ pos: k, file: `stills/stage-${k}-landscape.webp` })),
+  },
+].filter((s) => !only || s.name === only);
 
 const browser = await chromium.launch({
   ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" }),
   args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
 });
 
-await mkdir(outDir, { recursive: true });
+await mkdir(path.join(outDir, "seq"), { recursive: true });
 let total = 0;
 try {
-  for (const [name, viewport] of Object.entries(SIZES)) {
+  for (const { viewport, frames } of SETS) {
     const page = await browser.newPage({ viewport, deviceScaleFactor: 1 });
     page.on("pageerror", (e) => console.error("page error:", e.message));
-    for (const pos of POSITIONS) {
+    for (const { pos, file: rel } of frames) {
       await page.goto(`${base}?still=${pos}`);
       await page.waitForFunction(() => window.__stillReady === true, null, { timeout: 120_000 });
       const png = await page.screenshot({ type: "png" });
@@ -63,7 +78,7 @@ try {
         },
         { data: png.toString("base64"), q: QUALITY },
       );
-      const file = path.join(outDir, `stage-${pos}-${name}.webp`);
+      const file = path.join(root, "public", rel);
       const bytes = Buffer.from(b64, "base64");
       await writeFile(file, bytes);
       total += bytes.length;
