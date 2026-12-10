@@ -65,7 +65,7 @@ export function Projects() {
                 <article>
                   <div className="relative aspect-[4/3] overflow-hidden rounded-2xl">
                     {img ? (
-                      <img src={img} alt={p.name} loading="lazy" decoding="async" width={800} height={600} className="h-full w-full object-cover" />
+                      <img src={img.startsWith("/") ? import.meta.env.BASE_URL + img.slice(1) : img} alt={p.name} loading="lazy" decoding="async" width={800} height={600} className="h-full w-full object-cover" />
                     ) : (
                       <div className="photo-ph flex h-full w-full flex-col items-center justify-center gap-2 p-6 text-center">
                         <span className="rounded-full bg-paper px-3 py-1 font-display text-sm font-semibold">{t.placeholderImage}</span>

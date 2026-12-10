@@ -256,9 +256,9 @@ function Stills({ index }: { index: number }) {
         <picture key={i} className={`absolute inset-0 transition-opacity duration-700 ${i === index ? "opacity-100" : "opacity-0"}`}>
           {i <= maxLoaded && (
             <>
-              <source media="(min-width: 768px)" srcSet={`/stills/stage-${i}-landscape.webp`} />
+              <source media="(min-width: 768px)" srcSet={`${import.meta.env.BASE_URL}stills/stage-${i}-landscape.webp`} />
               <img
-                src={`/stills/stage-${i}-portrait.webp`}
+                src={`${import.meta.env.BASE_URL}stills/stage-${i}-portrait.webp`}
                 alt=""
                 width={720}
                 height={1280}
